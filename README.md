@@ -170,6 +170,16 @@ w3 = Web3(MultiProvider([
 | `rpc_request`                       | Counter   | RPC calls by method and result                                                                       |
 | `http_rpc_provider_cooldown_events` | Counter   | Endpoint cooldown transitions by provider and endpoint index: `entered`, `probe_failed`, `recovered` |
 
+Labels:
+
+- `provider` is the short name of the endpoint: the two highest domains or the IP address, and the
+  port if there is one. For example, `example.com` for `https://rpc.example.com/path` and
+  `lighthouse:5052` for `http://lighthouse:5052`. It is `unknown` if the host or the port
+  cannot be read from the URL.
+- `method` in `rpc_request` is the JSON-RPC method, or the Beacon API route for CL requests, for
+  example `/eth/v2/beacon/blocks/{block_id}`. The route starts at the last `/eth/v<n>/` of the
+  URL path; without it the label is `unknown`.
+
 #### Custom configuration
 
 Use `MetricsConfig` to set a namespace or override the chain ID → network name mapping:

@@ -6,6 +6,20 @@ This changelog format is based on [Keep a Changelog](https://keepachangelog.com/
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 # [Unreleased]
+### Changed
+- The `provider` label of all metrics is the short name of the endpoint: the two highest domains
+  or the IP address, and the port if there is one; `unknown` if they cannot be read
+  from the URL. `HTTPSessionManagerProxy` used its `uri` argument as is.
+- The `method` label of CL requests starts at the last `/eth/v<n>/` of the URL path. A request
+  without this part gets `unknown`.
+- The `ValueError` for an endpoint URL without a host does not repeat the URL.
+- Dashboards and alerts that select CL metrics by the old values of these labels need an update.
+
+### Fixed
+- Endpoints with a one-word host or an IPv6 address (`http://lighthouse:5052`,
+  `http://[::1]:8545`) are accepted. Before, creating a provider for them raised `ValueError`.
+
+# [2.3.1] - 2026-11-26
 ### Added
 - `MultiProvider` and `AsyncMultiProvider` accept `cooldown_seconds`, like the fallback providers.
 - `cooldown_on`: a predicate that decides which errors start a cooldown. The default is the

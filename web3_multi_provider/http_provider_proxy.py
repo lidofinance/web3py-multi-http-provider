@@ -25,7 +25,7 @@ class HTTPProviderProxy(HTTPProvider):
 
     Attributes:
         _layer (str): Network layer (e.g. 'el' for Execution Layer).
-        _uri (str): Normalized provider URI.
+        _uri (str): Short name of the endpoint for metric labels.
         _chain_id (str): Chain ID retrieved via `eth_chainId`.
         _network (str): Human-readable network name based on chain ID.
         _request_session_manager (HTTPSessionManagerProxy): Manages HTTP sessions per endpoint.

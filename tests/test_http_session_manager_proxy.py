@@ -1,6 +1,7 @@
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
+import requests
 
 from web3_multi_provider.http_session_manager_proxy import HTTPSessionManagerProxy
 
@@ -38,7 +39,7 @@ def test_get_response_from_get_request_records_http_counter(proxy_el, mock_metri
         response = HTTPSessionManagerProxy.get_response_from_get_request(proxy_el, "https://example.com")
         assert response == mock_response
         mock_metrics.http_rpc_service_requests.assert_called_with(
-            'ethereum', 'el', '1', 'https://node.example', 'False', '200', 'success'
+            'ethereum', 'el', '1', 'node.example', 'False', '200', 'success'
         )
         mock_metrics.http_rpc_service_requests.return_value.inc.assert_called_once()
         # Response payload metric observed with exact size from Content-Length
@@ -64,13 +65,13 @@ def test_post_request_records_payload_and_rpc_request_for_el(proxy_el, mock_metr
         assert response == mock_response
         # HTTP counter
         mock_metrics.http_rpc_service_requests.assert_called_with(
-            'ethereum', 'el', '1', 'https://node.example', 'False', '200', 'success'
+            'ethereum', 'el', '1', 'node.example', 'False', '200', 'success'
         )
         # Request payload metric observed
         mock_metrics.rpc_service_request_payload_bytes.assert_called()
         # _RPC_REQUEST emitted with method label
         mock_metrics.rpc_service_requests.assert_called_with(
-            'ethereum', 'el', '1', 'https://node.example', 'eth_chainId', 'success', ''
+            'ethereum', 'el', '1', 'node.example', 'eth_chainId', 'success', ''
         )
         mock_metrics.rpc_service_requests.return_value.inc.assert_called()
 
@@ -95,7 +96,7 @@ async def test_async_post_records_payload_and_rpc_request_for_el(proxy_el, mock_
         mock_metrics.rpc_service_request_payload_bytes.assert_called()
         mock_metrics.rpc_service_response_payload_bytes.return_value.observe.assert_called_with(321)
         mock_metrics.rpc_service_requests.assert_called_with(
-            'ethereum', 'el', '1', 'https://node.example', 'eth_blockNumber', 'success', ''
+            'ethereum', 'el', '1', 'node.example', 'eth_blockNumber', 'success', ''
         )
 
 
@@ -157,7 +158,7 @@ def test_cl_get_records_normalized_path_as_method(proxy_cl, mock_metrics):
         assert response == mock_response
         # method label should be normalized path
         mock_metrics.rpc_service_requests.assert_called_with(
-            'ethereum', 'cl', 'beacon', 'https://beacon.example', '/eth/v1/beacon/blocks/{block_id}/root', 'success', ''
+            'ethereum', 'cl', 'beacon', 'beacon.example', '/eth/v1/beacon/blocks/{block_id}/root', 'success', ''
         )
 
 
@@ -179,7 +180,7 @@ async def test_async_cl_get_records_normalized_path_as_method(proxy_cl, mock_met
         )
         assert response == mock_response
         mock_metrics.rpc_service_requests.assert_called_with(
-            'ethereum', 'cl', 'beacon', 'https://beacon.example', '/eth/v1/validator/duties/{epoch}', 'success', ''
+            'ethereum', 'cl', 'beacon', 'beacon.example', '/eth/v1/validator/duties/{epoch}', 'success', ''
         )
 
 
@@ -208,7 +209,7 @@ async def test_async_make_post_request_records_metrics(proxy_el, mock_metrics):
         mock_metrics.rpc_service_request_payload_bytes.assert_called()
         mock_metrics.rpc_service_response_payload_bytes.return_value.observe.assert_called_with(len(content))
         mock_metrics.rpc_service_requests.assert_called_with(
-            'ethereum', 'el', '1', 'https://node.example', 'eth_chainId', 'success', ''
+            'ethereum', 'el', '1', 'node.example', 'eth_chainId', 'success', ''
         )
         mock_metrics.rpc_service_response_seconds.assert_called()
 
@@ -334,6 +335,120 @@ class TestBeaconAPIPathNormalization:
         assert normalized == expected
 
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://node.example/network/id123/eth/v2/debug/beacon/states/head",
+            "https://user:id123@node.example/eth/v2/debug/beacon/states/head",
+            "https://node.example/eth/v2/debug/beacon/states/head?id=id123",
+            "https://node.example/eth/v1/id123/eth/v2/debug/beacon/states/head",
+            "/eth/v2/debug/beacon/states/head",
+        ],
+    )
+    def test_normalize_cl_path_keeps_only_the_route(self, proxy_cl, url):
+        """Test that everything before the Beacon API route is dropped"""
+        assert proxy_cl._normalize_cl_path(url) == "/eth/v2/debug/beacon/states/{state_id}"
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://node.example/network/id123",
+            "https://node.example/id123/lighthouse/health",
+            "https://node.example/id123/eth/version/head",
+            "https://node.example/id123/eth",
+            "https://node.example/",
+            "https://node.example",
+            "https://user:id123@[node/eth/v1/node/health",
+        ],
+    )
+    def test_normalize_cl_path_without_a_route(self, proxy_cl, url):
+        """Test that a URL without a Beacon API route is not used as a label"""
+        assert proxy_cl._normalize_cl_path(url) == "unknown"
+
+
+CL_ENDPOINTS = [
+    ("https://lb.node.example/network/id123", "node.example"),
+    ("https://user:id123@lb.node.example:5052", "node.example:5052"),
+    ("https://id123.lb.node.example", "node.example"),
+    ("http://user:id123@lighthouse:5052", "lighthouse:5052"),
+]
+
+
+def _assert_cl_labels(mock_metrics, provider, code="200", result="success"):
+    route = "/eth/v2/debug/beacon/states/{state_id}"
+    common = ("beacon", "cl", "1", provider)
+    assert mock_metrics.rpc_service_requests.call_args_list == [call(*common, route, result, "")]
+    assert mock_metrics.http_rpc_service_requests.call_args_list == [call(*common, "True", code, result)]
+    for metric in (
+        mock_metrics.http_rpc_batch_size,
+        mock_metrics.rpc_service_response_seconds,
+        mock_metrics.rpc_service_request_payload_bytes,
+    ):
+        assert metric.call_args_list == [call(*common)]
+    responses = [call(*common)] if result == "success" else []
+    assert mock_metrics.rpc_service_response_payload_bytes.call_args_list == responses
+
+
+@pytest.mark.parametrize("body", [{"data": b"[]"}, {"json": []}])
+@pytest.mark.parametrize("endpoint,provider", CL_ENDPOINTS)
+def test_cl_labels_have_only_provider_and_route(endpoint, provider, body, mock_metrics):
+    """Every metric gets the short provider name and the API route, not the endpoint URL"""
+    proxy = HTTPSessionManagerProxy(chain_id=1, uri=endpoint, network="beacon", layer="cl")
+    response = MagicMock(status_code=200, headers={"Content-Length": "2"})
+
+    proxy._timed_call(
+        MagicMock(return_value=response),
+        f"{endpoint}/eth/v2/debug/beacon/states/head",
+        _batch_size=1,
+        **body,
+    )
+
+    _assert_cl_labels(mock_metrics, provider)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint,provider", CL_ENDPOINTS)
+async def test_async_cl_labels_have_only_provider_and_route(endpoint, provider, mock_metrics):
+    """The async path writes the same labels as the sync one"""
+    proxy = HTTPSessionManagerProxy(chain_id=1, uri=endpoint, network="beacon", layer="cl")
+    response = MagicMock(status=200, content_length=2)
+
+    await proxy._timed_async_call(
+        AsyncMock(return_value=response),
+        f"{endpoint}/eth/v2/debug/beacon/states/head",
+        data=b"[]",
+        _batch_size=1,
+    )
+
+    _assert_cl_labels(mock_metrics, provider)
+
+
+@pytest.mark.parametrize("endpoint,provider", CL_ENDPOINTS)
+def test_cl_labels_of_a_failed_request(endpoint, provider, mock_metrics):
+    """A request that raises gets the same provider and route"""
+    proxy = HTTPSessionManagerProxy(chain_id=1, uri=endpoint, network="beacon", layer="cl")
+
+    with pytest.raises(requests.ConnectionError):
+        proxy._timed_call(
+            MagicMock(side_effect=requests.ConnectionError),
+            f"{endpoint}/eth/v2/debug/beacon/states/head",
+            data=b"[]",
+            _batch_size=1,
+        )
+
+    _assert_cl_labels(mock_metrics, provider, code="unknown", result="fail")
+
+
+def test_session_is_cached_by_the_full_uri():
+    """The short provider label must not replace the session cache key"""
+    uri = "https://lb.node.example/network/id123"
+    session = requests.Session()
+    proxy = HTTPSessionManagerProxy(chain_id=1, uri=uri, network="beacon", layer="cl", session=session)
+
+    assert proxy._uri == uri
+    assert proxy.cache_and_return_session(uri) is session
+
+
 def test_extract_methods_el_single_request(proxy_el):
     """Test EL method extraction from single JSON-RPC request"""
     kwargs = {"json": {"jsonrpc": "2.0", "method": "eth_chainId", "params": [], "id": 1}}
@@ -398,6 +513,6 @@ async def test_async_make_post_request_failure_records_fail(proxy_el, mock_metri
         # Should still record metrics with 'fail' status
         mock_metrics.rpc_service_request_payload_bytes.assert_called()
         mock_metrics.rpc_service_requests.assert_called_with(
-            'ethereum', 'el', '1', 'https://node.example', 'eth_chainId', 'fail', ''
+            'ethereum', 'el', '1', 'node.example', 'eth_chainId', 'fail', ''
         )
         mock_metrics.rpc_service_response_seconds.assert_called()
