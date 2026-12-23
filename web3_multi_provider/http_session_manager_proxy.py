@@ -13,6 +13,7 @@ from web3._utils.http_session_manager import HTTPSessionManager
 
 from web3_multi_provider import metrics
 from web3_multi_provider.metrics import _DummyMetric
+from web3_multi_provider.util import UNKNOWN_LABEL, normalize_provider
 
 # The metric objects are package-private module globals in `metrics`, replaced
 # by init_metrics(); they must be read through the module at call time.
@@ -171,7 +172,7 @@ class HTTPSessionManagerProxy(HTTPSessionManager):
 
         Args:
             chain_id (int | str): Blockchain chain ID.
-            uri (str): RPC endpoint URI.
+            uri (str): RPC endpoint URI. Metrics are labelled with its short name.
             network (str): Name of the network (e.g. 'ethereum').
             cache_size (int): LRU cache size for session reuse.
             session_pool_max_workers (int): Max threads for request pooling.
@@ -179,7 +180,9 @@ class HTTPSessionManagerProxy(HTTPSessionManager):
         """
         super().__init__(cache_size, session_pool_max_workers)
         self._chain_id = str(chain_id)
+        # The full URL: use `_provider_label` for metric labels.
         self._uri = uri
+        self._provider_label = normalize_provider(uri)
         self._network = network
         self._layer = "unknown" if layer is None else layer
         if session is not None:
@@ -191,16 +194,18 @@ class HTTPSessionManagerProxy(HTTPSessionManager):
 
         Based on https://ethereum.github.io/beacon-APIs/#/ specification.
         Uses rule-based approach for easy maintenance and extension.
+        The result starts at the last `/eth/v<n>/`; a URL without it is "unknown".
         """
         try:
             if not endpoint:
                 return None
             path = urlparse(str(endpoint)).path
-            if not path:
-                return None
+            route = re.match(r".*(/eth/v\d+/.*)", path)
+            if route is None:
+                return UNKNOWN_LABEL
 
             # Define placeholder mappings based on path context
-            path_segments = [seg for seg in path.split("/") if seg]
+            path_segments = [seg for seg in route.group(1).split("/") if seg]
             normalized_segments: List[str] = []
 
             for i, seg in enumerate(path_segments):
@@ -228,7 +233,7 @@ class HTTPSessionManagerProxy(HTTPSessionManager):
 
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.debug("Error normalizing CL path: %s", e, exc_info=True)
-            return None
+            return UNKNOWN_LABEL
 
     def _extract_methods(
         self, endpoint_arg: Any, kwargs: Dict[str, Any]
@@ -282,12 +287,12 @@ class HTTPSessionManagerProxy(HTTPSessionManager):
                     else sys.getsizeof(body)
                 )
                 metrics._RPC_SERVICE_REQUEST_PAYLOAD_BYTES.labels(
-                    self._network, self._layer, self._chain_id, self._uri
+                    self._network, self._layer, self._chain_id, self._provider_label
                 ).observe(size)
             elif "json" in kwargs and kwargs["json"] is not None:
                 size = sys.getsizeof(kwargs["json"])  # approximation
                 metrics._RPC_SERVICE_REQUEST_PAYLOAD_BYTES.labels(
-                    self._network, self._layer, self._chain_id, self._uri
+                    self._network, self._layer, self._chain_id, self._provider_label
                 ).observe(size)
         except Exception:  # pylint: disable=broad-exception-caught
             if isinstance(metrics._RPC_SERVICE_REQUEST_PAYLOAD_BYTES, _DummyMetric):
@@ -304,7 +309,7 @@ class HTTPSessionManagerProxy(HTTPSessionManager):
             if content_length is not None:
                 size = int(content_length)
                 metrics._RPC_SERVICE_RESPONSE_PAYLOAD_BYTES.labels(
-                    self._network, self._layer, self._chain_id, self._uri
+                    self._network, self._layer, self._chain_id, self._provider_label
                 ).observe(size)
         except Exception:  # pylint: disable=broad-exception-caught
             if isinstance(metrics._RPC_SERVICE_RESPONSE_PAYLOAD_BYTES, _DummyMetric):
@@ -319,7 +324,7 @@ class HTTPSessionManagerProxy(HTTPSessionManager):
         try:
             if response.content_length is not None:
                 metrics._RPC_SERVICE_RESPONSE_PAYLOAD_BYTES.labels(
-                    self._network, self._layer, self._chain_id, self._uri
+                    self._network, self._layer, self._chain_id, self._provider_label
                 ).observe(int(response.content_length))
         except Exception:  # pylint: disable=broad-exception-caught
             if isinstance(metrics._RPC_SERVICE_RESPONSE_PAYLOAD_BYTES, _DummyMetric):
@@ -341,7 +346,7 @@ class HTTPSessionManagerProxy(HTTPSessionManager):
                     self._network,
                     self._layer,
                     self._chain_id,
-                    self._uri,
+                    self._provider_label,
                     m,
                     http_success,
                     error_code,
@@ -393,7 +398,7 @@ class HTTPSessionManagerProxy(HTTPSessionManager):
         finally:
             duration = time.perf_counter() - start_time
             metrics._RPC_SERVICE_RESPONSE_SECONDS.labels(
-                self._network, self._layer, self._chain_id, self._uri
+                self._network, self._layer, self._chain_id, self._provider_label
             ).observe(duration)
             # Always record request payload size and RPC request labels regardless of outcome
             self._observe_request_payload(kwargs)
@@ -406,7 +411,7 @@ class HTTPSessionManagerProxy(HTTPSessionManager):
                 self._network,
                 self._layer,
                 self._chain_id,
-                self._uri,
+                self._provider_label,
                 str(batched),
                 code,
                 result,
@@ -414,7 +419,7 @@ class HTTPSessionManagerProxy(HTTPSessionManager):
             if batched:
                 try:
                     metrics._HTTP_RPC_BATCH_SIZE.labels(
-                        self._network, self._layer, self._chain_id, self._uri
+                        self._network, self._layer, self._chain_id, self._provider_label
                     ).observe(int(batch_size_hint))
                 except Exception:  # pylint: disable=broad-exception-caught
                     if isinstance(metrics._HTTP_RPC_BATCH_SIZE, _DummyMetric):
@@ -461,7 +466,7 @@ class HTTPSessionManagerProxy(HTTPSessionManager):
         finally:
             duration = time.perf_counter() - start_time
             metrics._RPC_SERVICE_RESPONSE_SECONDS.labels(
-                self._network, self._layer, self._chain_id, self._uri
+                self._network, self._layer, self._chain_id, self._provider_label
             ).observe(duration)
             # Always record request payload size and RPC request labels regardless of outcome
             self._observe_request_payload(kwargs)
@@ -474,7 +479,7 @@ class HTTPSessionManagerProxy(HTTPSessionManager):
                 self._network,
                 self._layer,
                 self._chain_id,
-                self._uri,
+                self._provider_label,
                 str(batched),
                 code,
                 result,
@@ -482,7 +487,7 @@ class HTTPSessionManagerProxy(HTTPSessionManager):
             if batched:
                 try:
                     metrics._HTTP_RPC_BATCH_SIZE.labels(
-                        self._network, self._layer, self._chain_id, self._uri
+                        self._network, self._layer, self._chain_id, self._provider_label
                     ).observe(int(batch_size_hint))
                 except Exception:  # pylint: disable=broad-exception-caught
                     if isinstance(metrics._HTTP_RPC_BATCH_SIZE, _DummyMetric):
